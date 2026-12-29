@@ -8,6 +8,8 @@ Fares come from a separate Spring Boot backend, `cabaggregator`.
 > **The fares are not real yet.** The backend's three providers are stand-ins that
 > work out a price from the road distance. No request goes to Ola, Uber or Rapido.
 
+![Home, map and fares on a phone, and fares on a tablet, in light and dark. Sample data.](docs/screenshots/overview.png)
+
 ## Try it without keys or a server
 
 ```sh

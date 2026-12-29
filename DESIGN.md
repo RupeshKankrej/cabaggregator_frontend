@@ -15,6 +15,6 @@ A familiar ride-comparison screen, chosen on purpose over louder directions. Qua
 
 ## Sizes
 
-- From 840 wide, the trip and its fares sit side by side. Below that, fares get their own page.
+- From 840 wide, the trip and its fares sit side by side. Below that, fares get their own page. Once fares show side by side, Compare and the car make way for Refresh.
 - Above about 1.4 times text size, tiles and fares stack instead of sitting side by side.
 - The home car animation stands still when the system asks for less motion.

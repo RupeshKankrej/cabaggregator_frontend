@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:cab_aggregator/config.dart';
 import 'package:cab_aggregator/main.dart';
 import 'package:cab_aggregator/model/place_suggestion.dart';
@@ -48,6 +50,13 @@ class BrokenPlaces extends PlacesService {
   @override
   Future<List<PlaceSuggestion>> fetchSuggestions(String input) =>
       throw Exception('REQUEST_DENIED');
+}
+
+class SlowPlaces extends PlacesService {
+  SlowPlaces() : super(AppConfig.samples);
+  final answer = Completer<PlaceSuggestion>();
+  @override
+  Future<PlaceSuggestion> locate(PlaceSuggestion place) => answer.future;
 }
 
 class FakeLauncher extends RideLauncher {
@@ -181,6 +190,26 @@ void main() {
     expect(find.textContaining('Couldn’t open Uber'), findsOneWidget);
   });
 
+  testWidgets('the earlier place cannot be set while a new one loads', (
+    tester,
+  ) async {
+    final places = SlowPlaces();
+    await start(tester, CabApp(config: AppConfig.samples, places: places));
+    await tester.tap(find.text('Choose pickup'));
+    await tester.pumpAndSettle(); // the current location is selected
+    await tester.enterText(find.byType(TextField), 'manyata');
+    await tester.pumpAndSettle(const Duration(milliseconds: 400));
+    await tester.tap(find.byType(ListTile));
+    await tester.pump();
+
+    final button = find.widgetWithText(FilledButton, 'Set pickup');
+    expect(tester.widget<FilledButton>(button).enabled, isFalse);
+    places.answer.completeError(Exception('timeout'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(button).enabled, isFalse);
+    expect(find.text('Search isn’t working right now'), findsOneWidget);
+  });
+
   testWidgets('location help and huge text fit a small phone', (tester) async {
     await start(
       tester,
@@ -229,10 +258,7 @@ void main() {
       await tester.pump();
       expect(find.text('Checking again…'), findsOneWidget);
       await tester.pumpAndSettle(const Duration(milliseconds: 200));
-      expect(
-        find.textContaining('these fares are from a moment ago'),
-        findsOneWidget,
-      );
+      expect(find.text('Showing fares from a moment ago.'), findsOneWidget);
       expect(find.text('₹83'), findsWidgets);
 
       await tester.tap(find.text('Refresh'));

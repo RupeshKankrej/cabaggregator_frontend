@@ -111,19 +111,22 @@ class _TripForm extends StatelessWidget {
                   ],
                 ),
               ),
-              const SizedBox(height: 16),
-              FilledButton(
-                onPressed: ctrl.loading ? null : next,
-                child: Text(ctrl.loading ? 'Checking fares…' : label),
-              ),
-              if (!textIsLarge(context))
-                ExcludeSemantics(
-                  child: Lottie.asset(
-                    'assets/animations/ride_map.json',
-                    height: 260,
-                    animate: !MediaQuery.disableAnimationsOf(context),
-                  ),
+              // Beside the fares, Refresh takes over from these.
+              if (!wide || ctrl.result == null) ...[
+                const SizedBox(height: 16),
+                FilledButton(
+                  onPressed: ctrl.loading ? null : next,
+                  child: Text(ctrl.loading ? 'Checking fares…' : label),
                 ),
+                if (!textIsLarge(context))
+                  ExcludeSemantics(
+                    child: Lottie.asset(
+                      'assets/animations/ride_map.json',
+                      height: 260,
+                      animate: !MediaQuery.disableAnimationsOf(context),
+                    ),
+                  ),
+              ],
             ],
           ),
         ),

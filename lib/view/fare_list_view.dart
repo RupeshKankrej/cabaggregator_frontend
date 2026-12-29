@@ -162,9 +162,9 @@ class _FarePanelState extends State<FarePanel> {
     final kinds = {for (final r in result.rides) r.vehicle};
     final silent = result.silentProviders;
     return [
-      // On a tablet the trip form beside this already says so.
-      if (sample && widget.showRoute) ...[
-        const SampleNotice(),
+      // On a tablet the trip form beside this already labels samples.
+      if (!sample || widget.showRoute) ...[
+        sample ? const SampleNotice() : const FareNotice.estimates(),
         const SizedBox(height: 12),
       ],
       _Answers(ctrl),
@@ -203,7 +203,6 @@ class _FarePanelState extends State<FarePanel> {
       const SizedBox(height: 16),
       _Quiet(
         '${silent.isEmpty ? '' : 'No fare from ${silent.join(' or ')} this time. '}'
-        '${sample ? '' : 'These are estimates. '}'
         'The provider’s app shows the final fare.',
       ),
     ];
@@ -227,6 +226,21 @@ class SampleNotice extends StatelessWidget {
   const SampleNotice({super.key});
 
   @override
+  Widget build(BuildContext context) =>
+      const FareNotice(Icons.science_outlined, 'Sample fares, not real prices');
+}
+
+/// Says what kind of prices these are, right by the prices.
+class FareNotice extends StatelessWidget {
+  const FareNotice(this.icon, this.text, {super.key});
+  const FareNotice.estimates({super.key})
+    : icon = Icons.info_outline,
+      text = 'Estimates, not final fares';
+
+  final IconData icon;
+  final String text;
+
+  @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return DecoratedBox(
@@ -238,11 +252,11 @@ class SampleNotice extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
         child: Row(
           children: [
-            Icon(Icons.science_outlined, size: 20, color: scheme.onSurface),
+            Icon(icon, size: 20, color: scheme.onSurface),
             const SizedBox(width: 10),
             Expanded(
               child: Text(
-                'Sample fares, not real prices',
+                text,
                 style: TextStyle(
                   fontWeight: FontWeight.w600,
                   color: scheme.onSurface,
@@ -422,6 +436,27 @@ class _AnswerTile extends StatelessWidget {
                     color: scheme.onSurfaceVariant,
                   ),
                 ),
+                const SizedBox(height: 6),
+                Row(
+                  children: [
+                    Icon(
+                      selected ? Icons.check : Icons.sort,
+                      size: 16,
+                      color: selected ? scheme.onSurface : scheme.primary,
+                    ),
+                    const SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        selected ? 'Sorted by this' : 'Sort by this',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w600,
+                          color: selected ? scheme.onSurface : scheme.primary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ],
             ),
           ),
@@ -442,28 +477,39 @@ class _CheckedLine extends StatelessWidget {
   Widget build(BuildContext context) {
     final now = DateTime.now();
     final when = ago(result.receivedAt, now);
-    final text = ctrl.loading
-        ? 'Checking again…'
-        : ctrl.problem != null
-        ? '${ctrl.problem!.title}, so these fares are from ${when == 'just now' ? 'a moment ago' : when}.'
-        : now.difference(result.receivedAt) > _staleAfter
-        ? 'Checked $when. Fares may have changed.'
-        : 'Checked $when';
+    final failed = !ctrl.loading && ctrl.problem != null;
+    // Announced when a check starts, ends or fails, but not as the minutes pass.
+    final (news, isLive) = ctrl.loading
+        ? ('Checking again…', true)
+        : failed
+        ? ('${ctrl.problem!.title}.', true)
+        : ('Checked $when', when == 'just now');
+    final detail = failed
+        ? 'Showing fares from ${when == 'just now' ? 'a moment ago' : when}.'
+        : !ctrl.loading && now.difference(result.receivedAt) > _staleAfter
+        ? 'Fares may have changed.'
+        : null;
+    final scheme = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
         children: [
           Expanded(
-            child: Semantics(
-              liveRegion: true,
-              child: Text(
-                showRoute ? '${_routeFacts(result)}\n$text' : text,
-                style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                  color: ctrl.problem != null && !ctrl.loading
-                      ? Theme.of(context).colorScheme.error
-                      : Theme.of(context).colorScheme.onSurfaceVariant,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (showRoute) _Quiet(_routeFacts(result)),
+                Semantics(
+                  liveRegion: isLive,
+                  child: Text(
+                    news,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      color: failed ? scheme.error : scheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
-              ),
+                if (detail != null) _Quiet(detail),
+              ],
             ),
           ),
           TextButton.icon(

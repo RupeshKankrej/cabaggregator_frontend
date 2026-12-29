@@ -6,10 +6,10 @@ import 'sample_data.dart';
 
 /// Why there is no current location, and the button that helps.
 enum LocationProblem implements Exception {
-  off('Location is off on this phone.', 'Turn on'),
+  off('Location is off on this device.', 'Turn on'),
   denied('Cab Aggregator can’t see your location.', 'Allow'),
   blocked(
-    'Location is blocked for Cab Aggregator in your phone’s settings.',
+    'Location is blocked for Cab Aggregator in your device’s settings.',
     'Settings',
   ),
   unavailable('Couldn’t find your location.', 'Try again');

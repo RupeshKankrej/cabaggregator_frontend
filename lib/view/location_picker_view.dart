@@ -41,6 +41,10 @@ class _LocationPickerViewState extends State<LocationPickerView> {
   /// Null when not searching; empty when nothing matched.
   List<PlaceSuggestion>? _suggestions;
   bool _searchFailed = false;
+  bool _searching = false;
+
+  /// A search result whose position is still being looked up.
+  PlaceSuggestion? _pending;
   int _searchId = 0;
 
   bool _locating = false;
@@ -95,7 +99,9 @@ class _LocationPickerViewState extends State<LocationPickerView> {
       _locating = false;
       _locationProblem = problem;
       // Don't replace a place chosen while waiting for the GPS.
-      if (here != null && _selected == before) _selected = here;
+      if (here != null && _pending == null && _selected == before) {
+        _selected = here;
+      }
     });
   }
 
@@ -112,11 +118,13 @@ class _LocationPickerViewState extends State<LocationPickerView> {
   void _onSearchChanged(String value) {
     _debounce?.cancel();
     _searchId++;
+    _pending = null;
     final input = value.trim();
     if (input.length < 3) {
       setState(() {
         _suggestions = null;
         _searchFailed = false;
+        _searching = false;
       });
       return;
     }
@@ -125,6 +133,7 @@ class _LocationPickerViewState extends State<LocationPickerView> {
 
   Future<void> _search(String input) async {
     final id = ++_searchId;
+    setState(() => _searching = true);
     List<PlaceSuggestion>? found;
     try {
       found = await context.read<PlacesService>().fetchSuggestions(input);
@@ -133,6 +142,7 @@ class _LocationPickerViewState extends State<LocationPickerView> {
     }
     if (!mounted || id != _searchId) return; // a newer search is running
     setState(() {
+      _searching = false;
       _suggestions = found;
       _searchFailed = found == null;
     });
@@ -142,7 +152,14 @@ class _LocationPickerViewState extends State<LocationPickerView> {
     final id = ++_searchId;
     _searchFocus.unfocus();
     _searchText.text = suggestion.description;
-    setState(() => _suggestions = null);
+    // Clears the earlier place, so it can't be set under the new one's name.
+    setState(() {
+      _suggestions = null;
+      _searchFailed = false;
+      _searching = false;
+      _selected = null;
+      _pending = suggestion;
+    });
     PlaceSuggestion? place;
     try {
       place = await context.read<PlacesService>().locate(suggestion);
@@ -151,7 +168,8 @@ class _LocationPickerViewState extends State<LocationPickerView> {
     }
     if (!mounted || id != _searchId) return;
     setState(() {
-      _selected = place ?? _selected;
+      _pending = null;
+      _selected = place;
       _searchFailed = place == null;
     });
   }
@@ -163,6 +181,8 @@ class _LocationPickerViewState extends State<LocationPickerView> {
     _searchText.clear();
     setState(() {
       _selected = place;
+      _pending = null;
+      _searching = false;
       _suggestions = null;
       _searchFailed = false;
     });
@@ -205,6 +225,12 @@ class _LocationPickerViewState extends State<LocationPickerView> {
                   ),
                 ),
               ),
+            ),
+            SizedBox(
+              height: 3,
+              child: _searching || _pending != null
+                  ? const LinearProgressIndicator(semanticsLabel: 'Searching')
+                  : null,
             ),
             Expanded(
               child: Stack(
@@ -343,6 +369,7 @@ class _LocationPickerViewState extends State<LocationPickerView> {
                     ),
                   Text(
                     selected?.description ??
+                        _pending?.description ??
                         (_locating
                             ? 'Finding your location…'
                             : 'Search, or tap the map to drop a pin'),
