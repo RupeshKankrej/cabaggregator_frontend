@@ -44,6 +44,7 @@ ThemeData cabTheme(Brightness brightness) {
     // Material's extra letter spacing looks loose in Apple's typeface.
     typography: Typography.material2021(
       platform: defaultTargetPlatform,
+      colorScheme: scheme,
       englishLike: Typography.englishLike2021.apply(letterSpacingFactor: 0),
     ),
     scaffoldBackgroundColor: scheme.surface,

@@ -10,7 +10,7 @@ final samplePlaces = [
   _place('Koramangala 5th Block, Bengaluru', 12.9345, 77.6190),
   _place('Lalbagh Botanical Garden, Bengaluru', 12.9507, 77.5848),
   _place('Malleshwaram, Bengaluru', 13.0031, 77.5643),
-  _place('KSR Bengaluru Railway Station', 12.9781, 77.5697),
+  _place('Majestic, Bengaluru', 12.9781, 77.5697),
   _place('Hebbal Lake, Bengaluru', 13.0466, 77.5855),
   _place('Jayanagar 4th Block, Bengaluru', 12.9293, 77.5824),
 ];
