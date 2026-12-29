@@ -1,56 +1,69 @@
+import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../model/place_suggestion.dart';
+import '../model/ride.dart';
+
 class RideLauncher {
-  static Future<void> openProvider(
-    String provider, {
-    required double pickupLat,
-    required double pickupLng,
-    required double dropLat,
-    required double dropLng,
+  const RideLauncher();
+
+  /// Opens the provider's app with the trip filled in, or its store page when
+  /// the app isn't installed. False when neither would open.
+  Future<bool> open(
+    Ride ride, {
+    required PlaceSuggestion pickup,
+    required PlaceSuggestion drop,
   }) async {
-    provider = provider.toLowerCase();
-    String uriString;
-    String fallback;
-
-    if (provider.contains('uber')) {
-      uriString =
-          'uber://?action=setPickup&pickup[latitude]=$pickupLat&pickup[longitude]=$pickupLng&dropoff[latitude]=$dropLat&dropoff[longitude]=$dropLng';
-      fallback = 'https://play.google.com/store/apps/details?id=com.ubercab';
-    } else if (provider.contains('ola')) {
-      uriString =
-          'olacabs://app/launch?lat=$pickupLat&lng=$pickupLng&dlat=$dropLat&dlng=$dropLng&category=mini&utm_source=widget_android&drop_mode=1';
-      fallback =
-          'https://play.google.com/store/apps/details?id=com.olacabs.customer';
-    } else if (provider.contains('rapido')) {
-      uriString =
-          'rapido://open?pickup_lat=$pickupLat&pickup_lng=$pickupLng&drop_lat=$dropLat&drop_lng=$dropLng';
-      fallback =
-          'https://play.google.com/store/apps/details?id=com.rapido.passenger';
-    } else {
-      uriString =
-          'https://www.google.com/maps/dir/?api=1&origin=$pickupLat,$pickupLng&destination=$dropLat,$dropLng';
-      fallback = '';
-    }
-
-    final uri = Uri.parse(uriString);
-    if (await canLaunchUrl(uri)) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-      return;
-    }
-
-    if (fallback.isNotEmpty) {
-      final furi = Uri.parse(fallback);
-      if (await canLaunchUrl(furi)) {
-        await launchUrl(furi, mode: LaunchMode.externalApplication);
-        return;
+    for (final link in linksFor(ride, pickup: pickup, drop: drop)) {
+      try {
+        if (await launchUrl(link, mode: LaunchMode.externalApplication)) {
+          return true;
+        }
+      } catch (_) {
+        // Not installed. Try the next link.
       }
     }
-
-    final mapsUri = Uri.parse(
-      'https://www.google.com/maps/dir/?api=1&origin=$pickupLat,$pickupLng&destination=$dropLat,$dropLng',
-    );
-    if (await canLaunchUrl(mapsUri)) {
-      await launchUrl(mapsUri, mode: LaunchMode.externalApplication);
-    }
+    return false;
   }
+}
+
+/// App link first, then the store page.
+List<Uri> linksFor(
+  Ride ride, {
+  required PlaceSuggestion pickup,
+  required PlaceSuggestion drop,
+}) {
+  final (lat, lng) = (pickup.latitude, pickup.longitude);
+  final (dLat, dLng) = (drop.latitude, drop.longitude);
+  Uri store(String androidId, String iosId) => Uri.parse(
+    defaultTargetPlatform == TargetPlatform.iOS
+        ? 'https://apps.apple.com/in/app/id$iosId'
+        : 'https://play.google.com/store/apps/details?id=$androidId',
+  );
+
+  return switch (ride.provider) {
+    'Uber' => [
+      Uri.parse(
+        'uber://?action=setPickup&pickup[latitude]=$lat&pickup[longitude]=$lng&dropoff[latitude]=$dLat&dropoff[longitude]=$dLng',
+      ),
+      store('com.ubercab', '368677368'),
+    ],
+    'Ola' => [
+      Uri.parse(
+        'olacabs://app/launch?lat=$lat&lng=$lng&dlat=$dLat&dlng=$dLng&category=${ride.rideType.toLowerCase()}&utm_source=widget_android&drop_mode=1',
+      ),
+      store('com.olacabs.customer', '539179365'),
+    ],
+    'Rapido' => [
+      Uri.parse(
+        'rapido://open?pickup_lat=$lat&pickup_lng=$lng&drop_lat=$dLat&drop_lng=$dLng',
+      ),
+      store('com.rapido.passenger', '1198464606'),
+    ],
+    _ => [
+      Uri.parse(
+        'https://www.google.com/maps/dir/?api=1&origin=$lat,$lng&destination=$dLat,$dLng',
+      ),
+    ],
+  };
 }

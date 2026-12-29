@@ -1,104 +1,92 @@
-import 'package:cab_aggregator/model/place_suggestion.dart';
-import 'package:cab_aggregator/services/places_service.dart';
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
+import '../model/place_suggestion.dart';
 import '../model/ride.dart';
 import '../services/api_service.dart';
 
 class RideController with ChangeNotifier {
-  final ApiService _api = ApiService();
-  final PlacesService _places = PlacesService();
+  RideController(this._api);
 
-  String source = '';
-  String destination = '';
-  double pickupLat = 0;
-  double pickupLng = 0;
-  double dropLat = 0;
-  double dropLng = 0;
+  final ApiService _api;
+
+  PlaceSuggestion? pickup;
+  PlaceSuggestion? drop;
 
   bool loading = false;
-  String? error;
-  List<Ride> rides = [];
-  int lastTimestamp = 0;
 
-  List<PlaceSuggestion> srcSuggestions = [];
-  List<PlaceSuggestion> dstSuggestions = [];
+  /// Why the last check failed. [result] keeps the earlier fares, if any.
+  FareProblem? problem;
+  FareResponse? result;
 
-  Future<void> fetchSuggestions(String input, bool isSource) async {
-    if (input.isEmpty) {
-      if (isSource)
-        srcSuggestions = [];
-      else
-        dstSuggestions = [];
-      return;
-    }
-    final res = await _places.fetchSuggestions(input);
-    if (isSource)
-      srcSuggestions = res;
-    else
-      dstSuggestions = res;
+  RideSort sort = RideSort.fare;
+  Vehicle? vehicle;
+
+  int _request = 0;
+
+  bool get ready => pickup != null && drop != null;
+
+  /// Rides of the chosen vehicle, best first.
+  List<Ride> get rides => sortRides(_filtered, sort);
+  Ride? get cheapest => cheapestOf(_filtered);
+  Ride? get fastest => fastestOf(_filtered);
+
+  Iterable<Ride> get _filtered => (result?.rides ?? const <Ride>[]).where(
+    (r) => vehicle == null || r.vehicle == vehicle,
+  );
+
+  void setPickup(PlaceSuggestion place) => _setTrip(() => pickup = place);
+  void setDrop(PlaceSuggestion place) => _setTrip(() => drop = place);
+
+  /// Fares belong to one route, so a new route clears them.
+  void _setTrip(VoidCallback change) {
+    change();
+    _request++;
+    loading = false;
+    result = null;
+    problem = null;
+    vehicle = null;
     notifyListeners();
   }
 
-  Future<void> selectSuggestion(PlaceSuggestion s, bool isSource) async {
-    if (isSource) {
-      source = s.description;
-      if (s.latitude != null && s.longitude != null) {
-        pickupLat = s.latitude!;
-        pickupLng = s.longitude!;
-      }
-    } else {
-      destination = s.description;
-      if (s.latitude != null && s.longitude != null) {
-        dropLat = s.latitude!;
-        dropLng = s.longitude!;
-      }
-    }
-    srcSuggestions = [];
-    dstSuggestions = [];
+  void sortBy(RideSort value) {
+    sort = value;
+    notifyListeners();
+  }
+
+  void showOnly(Vehicle? value) {
+    vehicle = value;
     notifyListeners();
   }
 
   Future<void> fetchEstimates() async {
-    if (source.isEmpty || destination.isEmpty) {
-      error = 'Please set source and destination.';
-      notifyListeners();
-      return;
-    }
+    final from = pickup, to = drop;
+    if (from == null || to == null) return;
 
+    final request = ++_request;
     loading = true;
-    error = null;
+    problem = null;
     notifyListeners();
 
+    FareResponse? fresh;
+    FareProblem? failure;
     try {
-      final resp = await _api.fetchRides(
-        pickLat: pickupLat,
-        pickLng: pickupLng,
-        dropLat: dropLat,
-        dropLng: dropLng,
+      fresh = await _api.fetchRides(
+        pickLat: from.latitude!,
+        pickLng: from.longitude!,
+        dropLat: to.latitude!,
+        dropLng: to.longitude!,
       );
-      rides = resp.rides;
-      lastTimestamp = resp.timestamp;
-      Future.delayed(Duration(seconds: 5), () async {
-        try {
-          final resp2 = await _api.fetchRides(
-            pickLat: pickupLat,
-            pickLng: pickupLng,
-            dropLat: dropLat,
-            dropLng: dropLng,
-          );
-          if (resp2.timestamp != lastTimestamp) {
-            rides = resp2.rides;
-            lastTimestamp = resp2.timestamp;
-            notifyListeners();
-          }
-        } catch (_) {}
-      });
-    } catch (e) {
-      error = e.toString();
-    } finally {
-      loading = false;
-      notifyListeners();
+    } on FareProblem catch (e) {
+      failure = e;
     }
+    if (request != _request) return; // the trip changed while waiting
+
+    loading = false;
+    problem = failure;
+    result = fresh ?? result;
+    if (!(result?.rides.any((r) => r.vehicle == vehicle) ?? false)) {
+      vehicle = null;
+    }
+    notifyListeners();
   }
 }

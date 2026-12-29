@@ -1,21 +1,44 @@
+import 'dart:async';
 import 'dart:convert';
-import 'package:http/http.dart' as http;
-import 'package:cab_aggregator/model/ride.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
+import 'dart:developer';
+import 'dart:io';
 
-class FareResponse {
-  final List<Ride> rides;
-  final int timestamp;
-  FareResponse({required this.rides, required this.timestamp});
+import 'package:http/http.dart' as http;
+
+import '../config.dart';
+import '../model/ride.dart';
+import 'sample_data.dart';
+
+/// What went wrong, in words for a rider. Technical detail goes to the log.
+enum FareProblem implements Exception {
+  offline(
+    'No internet connection',
+    'Check your mobile data or Wi-Fi, then try again.',
+  ),
+  server(
+    'The fare service isn’t working',
+    'Nothing is wrong with your trip. Try again in a minute.',
+  ),
+  slow(
+    'This is taking too long',
+    'The fare service didn’t answer in time. Try again.',
+  ),
+  noRoute(
+    'No road between these places',
+    'Check that the pickup and drop-off points are right.',
+  );
+
+  const FareProblem(this.title, this.advice);
+  final String title;
+  final String advice;
 }
 
 class ApiService {
-  final String baseUrl = dotenv.env['BACKEND_URL'] ?? 'http://10.0.2.2:8080';
+  ApiService(this.config, {http.Client? client})
+    : _client = client ?? http.Client();
 
-  final bool useMock;
-
-  ApiService({bool? useMock})
-    : useMock = useMock ?? (dotenv.env['USE_MOCK'] == 'true');
+  final AppConfig config;
+  final http.Client _client;
 
   Future<FareResponse> fetchRides({
     required double pickLat,
@@ -23,109 +46,96 @@ class ApiService {
     required double dropLat,
     required double dropLng,
   }) async {
-    if (useMock) {
-      await Future.delayed(const Duration(milliseconds: 250));
-      final timeStamp = DateTime.now().millisecondsSinceEpoch;
-
-      final rides = <Ride>[
-        Ride(
-          provider: 'OLA',
-          rideType: 'Mini',
-          price: 5.50,
-          distanceKm: 3.2,
-          durationMin: 9.0,
-        ),
-        Ride(
-          provider: 'OLA Prime',
-          rideType: 'Sedan',
-          price: 6.75,
-          distanceKm: 3.2,
-          durationMin: 10.0,
-        ),
-        Ride(
-          provider: 'Uber',
-          rideType: 'GO',
-          price: 8.00,
-          distanceKm: 3.2,
-          durationMin: 8.0,
-        ),
-        Ride(
-          provider: 'Uber',
-          rideType: 'XL',
-          price: 10.00,
-          distanceKm: 3.2,
-          durationMin: 8.0,
-        ),
-        Ride(
-          provider: 'Rapido',
-          rideType: 'Bike',
-          price: 4.00,
-          distanceKm: 3.2,
-          durationMin: 8.0,
-        ),
-        Ride(
-          provider: 'Rapido',
-          rideType: 'auto',
-          price: 6.00,
-          distanceKm: 3.2,
-          durationMin: 8.0,
-        ),
-      ];
-
-      return FareResponse(rides: rides, timestamp: timeStamp);
+    if (config.sample) {
+      await Future.delayed(const Duration(milliseconds: 700));
+      return sampleFares(pickLat, pickLng, dropLat, dropLng);
     }
 
-    final uri = Uri.parse('$baseUrl/api/v1/compare');
-
-    // 1. Construct the JSON body matching the CompareRequestDTO
-    final requestBody = json.encode({
-      'fromLat': pickLat,
-      'fromLon': pickLng,
-      'toLat': dropLat,
-      'toLon': dropLng,
-    });
-
-    // 2. Use http.post() instead of http.get() and set Content-Type header
-    final resp = await http
-        .post(
-          uri,
-          headers: {'Content-Type': 'application/json'},
-          body: requestBody,
-        )
-        .timeout(const Duration(seconds: 20));
-
-    if (resp.statusCode == 200) {
-      final jsonBody = json.decode(resp.body) as Map<String, dynamic>;
-
-      // 1. Corrected key to 'timeStamp' (camelCase) to match the API response.
-      final timeStamp =
-          (jsonBody['timeStamp'] as num?)?.toInt() ??
-          DateTime.now().millisecondsSinceEpoch;
-
-      // 2. Look for the 'fareQuotes' array.
-      final quotesJson = jsonBody['fareQuotes'] as List<dynamic>?;
-
-      if (quotesJson == null) {
-        throw Exception('API response missing "fareQuotes" list.');
+    try {
+      final resp = await _client
+          .post(
+            Uri.parse(
+              '${config.backendUrl.replaceFirst(RegExp(r'/+$'), '')}/api/v1/compare',
+            ),
+            headers: {'Content-Type': 'application/json'},
+            body: json.encode({
+              'fromLat': pickLat,
+              'fromLon': pickLng,
+              'toLat': dropLat,
+              'toLon': dropLng,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) {
+        log('Compare failed: ${resp.statusCode} ${resp.body}');
+        throw FareProblem.server;
       }
-
-      // 3. Map the array of quotes to a List<Ride> objects.
-      final rides = quotesJson.map((item) {
-        final fare = item as Map<String, dynamic>;
-        return Ride(
-          provider: fare['provider'] as String,
-          rideType: fare['rideType'] as String,
-          // Mapped 'estimatedFare' to 'price'
-          price: (fare['estimatedFare'] as num).toDouble(),
-          distanceKm: (fare['distanceInKm'] as num).toDouble(),
-          // Converted 'etaSeconds' to 'durationMin'
-          durationMin: (fare['etaSeconds'] as num) / 60.0,
-        );
-      }).toList();
-
-      return FareResponse(rides: rides, timestamp: timeStamp);
-    } else {
-      throw Exception('Failed to fetch rides: ${resp.statusCode} ${resp.body}');
+      return parseFares(utf8.decode(resp.bodyBytes));
+    } on TimeoutException {
+      throw FareProblem.slow;
+    } on SocketException catch (e) {
+      log('Compare failed', error: e);
+      // 61 and 111 are "connection refused": the network works, the server doesn't.
+      throw const [61, 111].contains(e.osError?.errorCode)
+          ? FareProblem.server
+          : FareProblem.offline;
+    } on http.ClientException catch (e) {
+      log('Compare failed', error: e);
+      throw FareProblem.offline;
+    } on IOException catch (e) {
+      log('Compare failed', error: e); // such as a bad certificate
+      throw FareProblem.server;
     }
   }
+}
+
+/// Reads the backend's CompareResponseDTO. One unreadable quote is dropped
+/// rather than hiding the others.
+FareResponse parseFares(String body) {
+  try {
+    final data = json.decode(body) as Map<String, dynamic>;
+    final quotes = data['fareQuotes'] as List<dynamic>;
+    final distanceKm = (data['distanceInKm'] as num).toDouble();
+    final tripMinutes = (data['durationInMinutes'] as num).toDouble();
+    // The backend answers 0 km when Google finds no route, with base-fee prices.
+    if (distanceKm <= 0) throw FareProblem.noRoute;
+
+    final rides = quotes
+        .map((q) => _parseQuote(q, tripSeconds: (tripMinutes * 60).round()))
+        .nonNulls
+        .toList();
+    if (rides.isEmpty && quotes.isNotEmpty) {
+      throw const FormatException('no readable quote');
+    }
+    return FareResponse(
+      rides: rides,
+      distanceKm: distanceKm,
+      tripMin: tripMinutes.round(),
+      receivedAt: DateTime.now(),
+    );
+  } on FareProblem {
+    rethrow;
+  } catch (e) {
+    log('Unreadable fares', error: e);
+    throw FareProblem.server;
+  }
+}
+
+Ride? _parseQuote(dynamic quote, {required int tripSeconds}) {
+  if (quote case {
+    'provider': final String provider,
+    'rideType': final String rideType,
+    'estimatedFare': final num fare,
+  } when provider.isNotEmpty && rideType.isNotEmpty && fare > 0) {
+    final eta = quote['etaSeconds'];
+    // Older backends send the whole trip's time as Ola's pickup time.
+    final known = eta is num && eta >= 0 && (eta - tripSeconds).abs() > 1;
+    return Ride(
+      provider: provider[0].toUpperCase() + provider.substring(1).toLowerCase(),
+      rideType: rideType[0].toUpperCase() + rideType.substring(1),
+      price: fare.toDouble(),
+      pickupMin: known ? (eta / 60).ceil() : null,
+    );
+  }
+  return null;
 }

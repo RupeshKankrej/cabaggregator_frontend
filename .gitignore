@@ -44,3 +44,12 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Local settings and keys: copy .env.example to .env
+.env
+
+# Design review scratch files
+.impeccable/
+
+# Made by tool/screenshots.dart
+/tool/screenshots/

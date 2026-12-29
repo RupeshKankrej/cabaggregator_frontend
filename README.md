@@ -1,77 +1,64 @@
-# **🚕 Cab Aggregator \- Flutter Frontend**
+# Cab Aggregator (Flutter app)
 
-This is the mobile application client built using Flutter/Dart for the Cab Aggregator project. It consumes data from a separate Spring Boot backend service to compare real-time fare estimates from various ride-sharing providers (Uber, Ola, Rapido, etc.).
+Compare Ola, Uber and Rapido fares for one trip, then open the provider you pick
+with the trip filled in. For phones and tablets, on Android and iOS, light and dark.
 
-## **✨ Features**
+Fares come from a separate Spring Boot backend, `cabaggregator`.
 
-* **Location Picker:** Seamlessly select pickup and drop-off locations.  
-* **Fare Comparison:** Sends coordinates to the backend API and displays a list of aggregated fare quotes.  
-* **Provider Filtering:** Displays ride types, estimated fares, distance, and duration for multiple providers.  
-* **Responsive UI:** Designed for modern Android and iOS devices.
+> **The fares are not real yet.** The backend's three providers are stand-ins that
+> work out a price from the road distance. No request goes to Ola, Uber or Rapido.
 
-## **⚙️ Prerequisites**
+## Try it without keys or a server
 
-Before you begin, ensure you have the following installed on your machine:
+```sh
+flutter run --dart-define=USE_MOCK=true
+```
 
-* **Flutter SDK:** Latest Stable Channel.  
-* **Dart SDK:** Included with Flutter.  
-* **Git:** For cloning the repository.  
-* **VS Code or IntelliJ IDEA:** With the Flutter/Dart plugins installed.  
-* **Spring Boot Backend:** The associated backend application must be running locally on port 8080 (or the port specified in your .env file).
+This uses sample places in Bengaluru, a drawn map and made-up fares, all labelled as samples.
+Starting the app with no settings at all explains what is missing and offers the same sample mode.
 
-## **🚀 Setup and Run Locally**
+## Run it with the backend
 
-Follow these steps to get your local development environment running.
+1. Copy `.env.example` to `.env` and fill it in. Git ignores `.env`; keep real keys out of every other file.
+2. Start the backend. It needs Redis and its own Google Distance Matrix key.
+3. Run the app:
 
-### **1\. Clone the Repository**
+```sh
+flutter run --dart-define-from-file=.env
+```
 
-git clone \<your-frontend-repo-url\>  
-cd cab-aggregator-flutter-app
+| Setting | What it is |
+| :-- | :-- |
+| `BACKEND_URL` | `http://10.0.2.2:8080` for the Android emulator, `http://localhost:8080` for the iPhone simulator, or your computer's address for a real phone |
+| `GOOGLE_MAPS_API_KEY` | Maps SDK for Android and iOS. The build passes it to both platforms; there is nothing to edit in the Android or iOS folders |
+| `GOOGLE_PLACES_API_KEY` | Places API, for search. Optional if the Maps key also allows Places |
+| `USE_MOCK` | `true` for sample data |
 
-### **2\. Install Dependencies**
+Search uses Google's older Places web service, so "Places API" (not "Places API (New)") has to be enabled for the key.
+A blank map with only the Google logo means Google rejected the Maps key.
 
-Install all necessary Dart packages defined in pubspec.yaml:
+## How it fits together
 
-flutter pub get
+| Folder | What is there |
+| :-- | :-- |
+| `lib/config.dart` | Settings, and which ones are missing |
+| `lib/model/` | Rides, sorting, cheapest and fastest |
+| `lib/services/` | Backend, place search, location, opening provider apps, sample data |
+| `lib/controller/` | The current trip and its fares |
+| `lib/view/` | Screens |
 
-### **3\. Configure the Backend API URL**
+The app posts to `/api/v1/compare`:
 
-The application expects the backend API URL to be set in a local environment file.
+```json
+{ "fromLat": 12.9716, "fromLon": 77.5946, "toLat": 13.0475, "toLon": 77.6067 }
+```
 
-1. Create a file named **.env** in the root directory of this Flutter project.  
-2. Add the BACKEND\_URL variable to this file. The value depends on your testing environment:
+## Checks and pictures
 
-| Testing Environment | BACKEND\_URL Value |
-| :---- | :---- |
-| **Android Emulator** | http://10.0.2.2:8080 |
-| **Physical Android Device** | http://\[Your-Local-IPv4-Address\]:8080 |
+```sh
+flutter analyze
+flutter test
+flutter test tool/screenshots.dart --update-goldens   # every screen and state, into tool/screenshots/
+```
 
-**Example .env file content (for Android Emulator):**
-
-BACKEND\_URL=\[http://10.0.2.2:8080\](http://10.0.2.2:8080)  
-\# Optional: Set this to 'true' to use the mock data instead of calling the API  
-USE\_MOCK=false
-
-### **4\. Run the Application**
-
-Ensure your Spring Boot backend is already running (e.g., using mvn spring-boot:run).
-
-Start the Flutter application on your target device or emulator:
-
-flutter run
-
-## **📦 API Communication Details**
-
-The application uses an **HTTP POST** request to communicate with the backend, sending coordinates in a JSON body.
-
-* **Endpoint:** /api/v1/compare  
-* **Method:** POST  
-* **Request Body (JSON):**  
-  {  
-      "fromLat": 12.9716,  
-      "fromLon": 77.5946,  
-      "toLat": 13.0475,  
-      "toLon": 77.6067  
-  }
-
-* **Timeout:** The client is configured with a **20-second timeout** to accommodate multiple simultaneous third-party API calls made by the Spring Boot service.
+Product facts are in `PRODUCT.md`, the look in `DESIGN.md`.

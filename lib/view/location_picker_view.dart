@@ -1,337 +1,373 @@
 import 'dart:async';
-import 'dart:convert';
+import 'dart:developer';
+
 import 'package:flutter/material.dart';
-import 'package:google_maps_flutter/google_maps_flutter.dart';
-import 'package:geolocator_android/geolocator_android.dart';
-import 'package:permission_handler/permission_handler.dart';
+import 'package:provider/provider.dart';
+
 import '../model/place_suggestion.dart';
-import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:http/http.dart' as http;
+import '../services/location_service.dart';
+import '../services/places_service.dart';
+import '../theme.dart';
+import 'picker_map.dart';
 
+/// Pick a place by searching, tapping the map or using the current location.
+/// Any one of them is enough: the map works without location access.
 class LocationPickerView extends StatefulWidget {
-  final bool isSource;
-  final String title;
-
   const LocationPickerView({
     super.key,
-    required this.isSource,
-    required this.title,
+    required this.isPickup,
+    this.initial,
+    this.near,
   });
+
+  final bool isPickup;
+  final PlaceSuggestion? initial;
+
+  /// The other end of the trip, so the map opens in the right city.
+  final PlaceSuggestion? near;
 
   @override
   State<LocationPickerView> createState() => _LocationPickerViewState();
 }
 
 class _LocationPickerViewState extends State<LocationPickerView> {
-  final Completer<GoogleMapController> _controller = Completer();
-  final TextEditingController _searchController = TextEditingController();
-  final FocusNode _searchFocus = FocusNode();
+  final _searchText = TextEditingController();
+  final _searchFocus = FocusNode();
+  late final AppLifecycleListener _lifecycle;
   Timer? _debounce;
-  List<dynamic> _predictions = [];
 
-  LatLng? _selectedLocation;
-  String? _selectedAddress;
-  bool _loading = true;
-  String? _error;
+  late PlaceSuggestion? _selected = widget.initial;
+
+  /// Null when not searching; empty when nothing matched.
+  List<PlaceSuggestion>? _suggestions;
+  bool _searchFailed = false;
+  int _searchId = 0;
+
+  bool _locating = false;
+  bool _wentToSettings = false;
+  LocationProblem? _locationProblem;
 
   @override
   void initState() {
     super.initState();
-    _getCurrentLocation();
-  }
-
-  @override
-  void dispose() {
-    _debounce?.cancel();
-    _searchController.dispose();
-    _searchFocus.dispose();
-    super.dispose();
-  }
-
-  Future<void> _getCurrentLocation() async {
-    try {
-      final status = await Permission.location.request();
-      if (status.isGranted) {
-        setState(() => _loading = true);
-
-        // Create the Android-specific location client
-        final GeolocatorAndroid geolocator = GeolocatorAndroid();
-
-        // Get the current position
-        final Position position = await geolocator.getCurrentPosition(
-          locationSettings: AndroidSettings(
-            accuracy: LocationAccuracy.high,
-            distanceFilter: 0,
-          ),
-        );
-
-        _selectedLocation = LatLng(position.latitude, position.longitude);
-
-        if (_controller.isCompleted) {
-          final controller = await _controller.future;
-          controller.animateCamera(
-            CameraUpdate.newCameraPosition(
-              CameraPosition(target: _selectedLocation!, zoom: 15),
-            ),
-          );
-        }
-      } else {
-        setState(() => _error = 'Location permission denied');
-      }
-    } catch (e) {
-      setState(() => _error = e.toString());
-    } finally {
-      setState(() => _loading = false);
-    }
-  }
-
-  Future<void> _fetchPredictions(String value) async {
-    final apiKey = dotenv.env['GOOGLE_PLACES_API_KEY'] ?? '';
-    final url = Uri.parse(
-      'https://maps.googleapis.com/maps/api/place/autocomplete/json?'
-      'input=${Uri.encodeComponent(value)}'
-      '&key=$apiKey'
-      '&components=country:in',
+    _lifecycle = AppLifecycleListener(
+      onResume: () {
+        if (_wentToSettings) _useCurrentLocation();
+      },
     );
-
-    try {
-      final response = await http.get(url);
-      if (response.statusCode == 200) {
-        final data = json.decode(response.body);
-        setState(() {
-          _predictions = data['predictions'] ?? [];
-        });
-      }
-    } catch (e) {
-      print('Error fetching places: $e');
-    }
-  }
-
-  Future<void> _selectPrediction(dynamic prediction) async {
-    setState(() => _predictions = []);
-    _searchController.text = prediction['description'] ?? '';
-
-    final apiKey = dotenv.env['GOOGLE_PLACES_API_KEY'] ?? '';
-    final detailsUrl = Uri.parse(
-      'https://maps.googleapis.com/maps/api/place/details/json?'
-      'place_id=${prediction['place_id']}'
-      '&fields=geometry'
-      '&key=$apiKey',
-    );
-
-    try {
-      final detailsResponse = await http.get(detailsUrl);
-      if (detailsResponse.statusCode == 200) {
-        final detailsData = json.decode(detailsResponse.body);
-        if (detailsData['result'] != null &&
-            detailsData['result']['geometry'] != null) {
-          final location = LatLng(
-            detailsData['result']['geometry']['location']['lat'],
-            detailsData['result']['geometry']['location']['lng'],
-          );
-          _onLocationSelected(location, prediction['description']);
-
-          if (_controller.isCompleted) {
-            final controller = await _controller.future;
-            controller.animateCamera(
-              CameraUpdate.newCameraPosition(
-                CameraPosition(target: location, zoom: 15),
-              ),
-            );
-          }
-        }
-      }
-    } catch (e) {
-      print('Error fetching place details: $e');
-    } finally {
-      // keep focus so user can continue typing if desired
-      _searchFocus.requestFocus();
-    }
-  }
-
-  void _onLocationSelected(LatLng location, String? address) {
-    setState(() {
-      _selectedLocation = location;
-      _selectedAddress = address;
-    });
-  }
-
-  void _confirmLocation() {
-    if (_selectedLocation != null) {
-      Navigator.pop(
-        context,
-        PlaceSuggestion(
-          placeId:
-              'custom_${_selectedLocation!.latitude}_${_selectedLocation!.longitude}',
-          description: _selectedAddress ?? 'Selected Location',
-          latitude: _selectedLocation!.latitude,
-          longitude: _selectedLocation!.longitude,
-        ),
+    // Only a pickup is likely to be where you are now.
+    if (widget.isPickup && _selected == null) {
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _useCurrentLocation(),
       );
     }
   }
 
   @override
+  void dispose() {
+    _lifecycle.dispose();
+    _debounce?.cancel();
+    _searchText.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _useCurrentLocation() async {
+    if (_locating) return;
+    _wentToSettings = false;
+    final before = _selected;
+    setState(() {
+      _locating = true;
+      _locationProblem = null;
+    });
+    PlaceSuggestion? here;
+    LocationProblem? problem;
+    try {
+      here = await context.read<LocationService>().current();
+    } on LocationProblem catch (e) {
+      problem = e;
+    } catch (e) {
+      log('Location failed', error: e);
+      problem = LocationProblem.unavailable;
+    }
+    if (!mounted) return;
+    setState(() {
+      _locating = false;
+      _locationProblem = problem;
+      // Don't replace a place chosen while waiting for the GPS.
+      if (here != null && _selected == before) _selected = here;
+    });
+  }
+
+  Future<void> _fixLocation() async {
+    final problem = _locationProblem!;
+    if (problem == LocationProblem.off || problem == LocationProblem.blocked) {
+      _wentToSettings = true;
+      await context.read<LocationService>().openSettingsFor(problem);
+    } else {
+      await _useCurrentLocation();
+    }
+  }
+
+  void _onSearchChanged(String value) {
+    _debounce?.cancel();
+    _searchId++;
+    final input = value.trim();
+    if (input.length < 3) {
+      setState(() {
+        _suggestions = null;
+        _searchFailed = false;
+      });
+      return;
+    }
+    _debounce = Timer(const Duration(milliseconds: 300), () => _search(input));
+  }
+
+  Future<void> _search(String input) async {
+    final id = ++_searchId;
+    List<PlaceSuggestion>? found;
+    try {
+      found = await context.read<PlacesService>().fetchSuggestions(input);
+    } catch (e) {
+      log('Place search failed', error: e);
+    }
+    if (!mounted || id != _searchId) return; // a newer search is running
+    setState(() {
+      _suggestions = found;
+      _searchFailed = found == null;
+    });
+  }
+
+  Future<void> _choose(PlaceSuggestion suggestion) async {
+    final id = ++_searchId;
+    _searchFocus.unfocus();
+    _searchText.text = suggestion.description;
+    setState(() => _suggestions = null);
+    PlaceSuggestion? place;
+    try {
+      place = await context.read<PlacesService>().locate(suggestion);
+    } catch (e) {
+      log('Place details failed', error: e);
+    }
+    if (!mounted || id != _searchId) return;
+    setState(() {
+      _selected = place ?? _selected;
+      _searchFailed = place == null;
+    });
+  }
+
+  void _onMapPicked(PlaceSuggestion place) {
+    _debounce?.cancel();
+    _searchId++;
+    _searchFocus.unfocus();
+    _searchText.clear();
+    setState(() {
+      _selected = place;
+      _suggestions = null;
+      _searchFailed = false;
+    });
+  }
+
+  @override
   Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
     return Scaffold(
-      body: Stack(
-        children: [
-          if (_selectedLocation != null)
-            GoogleMap(
-              initialCameraPosition: CameraPosition(
-                target: _selectedLocation!,
-                zoom: 15,
-              ),
-              onMapCreated: _controller.complete,
-              myLocationEnabled: true,
-              myLocationButtonEnabled: false,
-              mapToolbarEnabled: false,
-              onTap: (location) async {
-                // Get address from coordinates (reverse geocoding)
-                _onLocationSelected(location, 'Selected Location');
-              },
-              markers: _selectedLocation == null
-                  ? {}
-                  : {
-                      Marker(
-                        markerId: const MarkerId('selected'),
-                        position: _selectedLocation!,
-                        draggable: true,
-                        onDragEnd: (newLocation) {
-                          _onLocationSelected(newLocation, 'Selected Location');
-                        },
-                      ),
-                    },
-            ),
-          SafeArea(
-            child: Column(
-              children: [
-                Container(
-                  color: Colors.white,
-                  padding: const EdgeInsets.all(16),
-                  child: Column(
-                    children: [
-                      Row(
-                        children: [
-                          IconButton(
-                            icon: const Icon(Icons.arrow_back),
-                            onPressed: () => Navigator.pop(context),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            widget.title,
-                            style: const TextStyle(
-                              fontSize: 18,
-                              fontWeight: FontWeight.bold,
+      appBar: AppBar(title: Text(widget.isPickup ? 'Pickup' : 'Drop-off')),
+      body: SafeArea(
+        bottom: false, // the bottom panel fills that space itself
+        child: Column(
+          children: [
+            Material(
+              color: scheme.surfaceContainerLowest,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+                child: TextField(
+                  controller: _searchText,
+                  focusNode: _searchFocus,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _onSearchChanged,
+                  decoration: InputDecoration(
+                    hintText: 'Search for a place',
+                    prefixIcon: const Icon(Icons.search),
+                    suffixIcon: ListenableBuilder(
+                      listenable: _searchText,
+                      builder: (_, _) => _searchText.text.isEmpty
+                          ? const SizedBox.shrink()
+                          : IconButton(
+                              tooltip: 'Clear search',
+                              icon: const Icon(Icons.close),
+                              onPressed: () {
+                                _searchText.clear();
+                                _onSearchChanged('');
+                              },
                             ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 8),
-                      TextField(
-                        controller: _searchController,
-                        focusNode: _searchFocus,
-                        decoration: InputDecoration(
-                          hintText: 'Search location',
-                          prefixIcon: const Icon(Icons.search),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(8),
-                            borderSide: BorderSide.none,
-                          ),
-                          filled: true,
-                          fillColor: Colors.grey[100],
-                        ),
-                        onChanged: (value) {
-                          // Debounce input to avoid spamming API
-                          _debounce?.cancel();
-                          _debounce = Timer(
-                            const Duration(milliseconds: 300),
-                            () {
-                              if (value.length > 2) {
-                                _fetchPredictions(value);
-                              } else {
-                                setState(() => _predictions = []);
-                              }
-                            },
-                          );
-                        },
-                      ),
-                      // Inline suggestions list (appears below the TextField)
-                      if (_predictions.isNotEmpty) ...[
-                        const SizedBox(height: 8),
-                        Container(
-                          constraints: const BoxConstraints(maxHeight: 240),
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(8),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withOpacity(0.1),
-                                blurRadius: 6,
-                                offset: const Offset(0, 2),
-                              ),
-                            ],
-                          ),
-                          child: ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: _predictions.length,
-                            itemBuilder: (context, index) {
-                              final prediction = _predictions[index];
-                              return ListTile(
-                                leading: const Icon(Icons.location_on_outlined),
-                                title: Text(prediction['description'] ?? ''),
-                                onTap: () => _selectPrediction(prediction),
-                              );
-                            },
-                          ),
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
                 ),
+              ),
+            ),
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: PickerMap(
+                      selected: _selected,
+                      near: widget.near,
+                      onPicked: _onMapPicked,
+                    ),
+                  ),
+                  Positioned(
+                    right: 16,
+                    bottom: 16,
+                    child: FloatingActionButton(
+                      tooltip: 'Use my current location',
+                      backgroundColor: scheme.surfaceContainerLowest,
+                      foregroundColor: scheme.primary,
+                      onPressed: _locating ? null : _useCurrentLocation,
+                      child: _locating
+                          ? const SizedBox.square(
+                              dimension: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.5,
+                                semanticsLabel: 'Finding your location',
+                              ),
+                            )
+                          : const Icon(Icons.my_location),
+                    ),
+                  ),
+                  if (_suggestions != null || _searchFailed)
+                    Align(
+                      alignment: Alignment.topCenter,
+                      child: _results(context),
+                    ),
+                ],
+              ),
+            ),
+            // Results get the room, which large text needs.
+            if (_suggestions == null) _bottomPanel(context),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _results(BuildContext context) {
+    final suggestions = _suggestions ?? const [];
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLowest,
+      elevation: 3,
+      child: suggestions.isEmpty
+          ? Semantics(
+              liveRegion: true,
+              child: ListTile(
+                leading: Icon(
+                  _searchFailed ? Icons.cloud_off : Icons.search_off,
+                ),
+                title: Text(
+                  _searchFailed
+                      ? 'Search isn’t working right now'
+                      : 'No places match that',
+                ),
+                subtitle: Text(
+                  _searchFailed
+                      ? 'Check your internet, or tap the place on the map.'
+                      : 'Try another spelling, or tap the place on the map.',
+                ),
+              ),
+            )
+          : ListView(
+              shrinkWrap: true,
+              padding: EdgeInsets.zero,
+              children: [
+                for (final s in suggestions)
+                  ListTile(
+                    leading: const Icon(Icons.location_on_outlined),
+                    title: Text(s.description),
+                    onTap: () => _choose(s),
+                  ),
               ],
             ),
-          ),
-          if (_loading)
-            Container(
-              color: Colors.black45,
-              child: const Center(child: CircularProgressIndicator()),
-            ),
-          if (_error != null)
-            Center(
-              child: Container(
-                margin: const EdgeInsets.all(16),
-                padding: const EdgeInsets.all(16),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Text(_error!, style: const TextStyle(color: Colors.red)),
+    );
+  }
+
+  Widget _fixButton(LocationProblem problem) =>
+      TextButton(onPressed: _fixLocation, child: Text(problem.action));
+
+  Widget _bottomPanel(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final selected = _selected;
+    return Material(
+      color: scheme.surfaceContainerLowest,
+      child: ConstrainedBox(
+        constraints: BoxConstraints(
+          maxHeight: MediaQuery.sizeOf(context).height * .45,
+        ),
+        child: Center(
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 672),
+            child: SingleChildScrollView(
+              padding: EdgeInsets.fromLTRB(
+                16,
+                12,
+                16,
+                16 + MediaQuery.paddingOf(context).bottom,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (_locationProblem case final problem?)
+                    Row(
+                      children: [
+                        Icon(
+                          Icons.location_disabled,
+                          size: 20,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(problem.message),
+                          ),
+                        ),
+                        if (!textIsLarge(context)) _fixButton(problem),
+                      ],
+                    ),
+                  if (_locationProblem case final problem?
+                      when textIsLarge(context))
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: _fixButton(problem),
+                    ),
+                  Text(
+                    selected?.description ??
+                        (_locating
+                            ? 'Finding your location…'
+                            : 'Search, or tap the map to drop a pin'),
+                    style: selected == null
+                        ? text.bodyLarge?.copyWith(
+                            color: scheme.onSurfaceVariant,
+                          )
+                        : text.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                  ),
+                  const SizedBox(height: 12),
+                  FilledButton(
+                    onPressed: selected == null
+                        ? null
+                        : () => Navigator.pop(context, selected),
+                    child: Text(
+                      widget.isPickup ? 'Set pickup' : 'Set drop-off',
+                    ),
+                  ),
+                ],
               ),
             ),
-          Positioned(
-            right: 16,
-            bottom: 100,
-            child: FloatingActionButton(
-              onPressed: _getCurrentLocation,
-              backgroundColor: Colors.white,
-              child: const Icon(Icons.my_location, color: Colors.black),
-            ),
           ),
-          if (_selectedLocation != null)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 16,
-              child: ElevatedButton(
-                onPressed: _confirmLocation,
-                style: ElevatedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(vertical: 16),
-                ),
-                child: const Text('Confirm Location'),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }

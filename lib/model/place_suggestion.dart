@@ -4,7 +4,7 @@ class PlaceSuggestion {
   final double? latitude;
   final double? longitude;
 
-  PlaceSuggestion({
+  const PlaceSuggestion({
     required this.placeId,
     required this.description,
     this.latitude,
